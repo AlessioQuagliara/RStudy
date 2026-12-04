@@ -111,8 +111,12 @@ def create_app(overrides: dict | None = None) -> Quart:
     from .main import bp as main_bp
     from .reels import bp as reels_bp
     from .settings import bp as settings_bp
+    from .solver import bp as solver_bp
 
-    for bp in (admin_bp, auth_bp, billing_bp, courses_bp, flashcards_bp, free_courses_bp, main_bp, reels_bp, settings_bp):
+    for bp in (
+        admin_bp, auth_bp, billing_bp, courses_bp, flashcards_bp, free_courses_bp, main_bp, reels_bp, settings_bp,
+        solver_bp,
+    ):
         app.register_blueprint(bp)
 
     @app.cli.command("ai-worker")

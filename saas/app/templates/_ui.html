@@ -59,6 +59,16 @@
 
 {% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />{% endmacro %}
 
+{# Schede del corso, condivise tra dettaglio e palestra esercizi. La scheda Esercizi ha una pagina sua. #}
+{% macro course_tabs(course, tabs, active) %}
+<div role="tablist" class="tabs tabs-border col-span-12">
+  {% for key, label in tabs.items() %}
+  {% set href = url_for('solver.index', course_id=course.id) if key == 'exercises' else url_for('courses.detail', course_id=course.id, tab=key) %}
+  <a role="tab" class="tab {{ 'tab-active' if active == key }}" href="{{ href }}" {{ 'aria-selected=true' if active == key }}>{{ label }}</a>
+  {% endfor %}
+</div>
+{% endmacro %}
+
 {# Paginazione di db.paginate: conserva filtri e scheda della pagina corrente, cambia solo ?page. Importare "with context". #}
 {% macro page_href(n) %}{{ url_for(request.endpoint, **dict(request.view_args, **dict(request.args.to_dict(), page=n))) }}{% endmacro %}
 

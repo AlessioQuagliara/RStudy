@@ -2,7 +2,7 @@ import math
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Computed, DateTime, ForeignKey, Index, String, Text, Uuid, text
+from sqlalchemy import CheckConstraint, Computed, DateTime, ForeignKey, Index, String, Text, Uuid, text
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -147,22 +147,40 @@ class Flashcard(Base):
     course: Mapped[Course] = relationship(lazy="selectin")
 
 
-AI_JOB_KINDS = {"study_pack": "Studio AI", "exercise_set": "Esercizi", "reels": "Reel"}
+AI_JOB_KINDS = {
+    "study_pack": "Studio AI", "exercise_set": "Esercizi", "reels": "Reel",
+    "exercise_extract": "Estrazione esercizi", "exercise_guide": "Risoluzione guidata",
+}
 
 
 class AiJob(Base):
-    """Una riga per generazione AI: coda del worker, cache (stesso hash appunti = stesso risultato) e conteggio del limite giornaliero."""
+    """Una riga per generazione AI: coda del worker, cache (stesso hash dei contenuti = stesso risultato) e
+    conteggio del limite giornaliero. Il target è uno solo: lezione, materiale o esercizio (vedi il CHECK)."""
 
     __tablename__ = "ai_jobs"
     __table_args__ = (
-        # Al più una generazione attiva per lezione e tipo, come l'indice parziale di lesson_ai_generations.
+        # Al più una generazione attiva per target e tipo, come l'indice parziale di lesson_ai_generations.
+        # I job di materiale/esercizio hanno lesson_id NULL: i loro indici parziali stanno sotto.
         Index("uq_ai_jobs_active", "lesson_id", "kind", unique=True, postgresql_where=text("status IN ('queued', 'running')")),
+        Index(
+            "uq_ai_jobs_material_active", "material_id", "kind", unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+        Index(
+            "uq_ai_jobs_exercise_active", "exercise_id", "kind", unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
         Index("ix_ai_jobs_queue", "status", "created_at"),
+        CheckConstraint("num_nonnulls(lesson_id, material_id, exercise_id) = 1", name="ck_ai_jobs_one_target"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    lesson_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    # Uno solo dei tre: lezione (Studio AI, percorso, reel), materiale (estrazione esercizi),
+    # esercizio (risoluzione guidata).
+    lesson_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    material_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("materials.id", ondelete="CASCADE"), index=True)
+    exercise_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("exercises.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(20))
     status: Mapped[str] = mapped_column(String(10), default="queued")
     source_hash: Mapped[str] = mapped_column(String(64))
@@ -198,6 +216,32 @@ class Material(Base):
     extracted_text: Mapped[str | None] = mapped_column(Text)
     extraction_status: Mapped[str] = mapped_column(String(20), default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Exercise(Base):
+    """Esercizio estratto da un file del corso (materiale) o incollato a mano.
+
+    Il testo è in formato semplice con le formule LaTeX; la risoluzione guidata e i progressi stanno nel job
+    `exercise_guide` (ai_jobs.result/progress), così coda, quota e backup seguono lo stesso percorso degli altri AI.
+    """
+
+    __tablename__ = "exercises"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    course_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), index=True)
+    # Cancellato il file, spariscono i suoi esercizi (e le guide a cascata). NULL per gli esercizi incollati a mano.
+    material_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("materials.id", ondelete="CASCADE"), index=True)
+    # Lezione a cui era collegato il materiale: il contesto RAG la preferisce.
+    lesson_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("lessons.id", ondelete="SET NULL"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    statement: Mapped[str] = mapped_column(Text)
+    topic: Mapped[str | None] = mapped_column(String(120))
+    difficulty: Mapped[int] = mapped_column(default=3)
+    source_label: Mapped[str | None] = mapped_column(String(300))
+    # Ordine nel documento di origine.
+    position: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 class DocumentChunk(Base):

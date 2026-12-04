@@ -1,8 +1,9 @@
 {% extends "base.html" %}
-{% from "_ui.html" import topbar, empty_state, status_badge, csrf %}
+{% from "_ui.html" import topbar, empty_state, status_badge, csrf, course_tabs %}
 {% from "_ui.html" import pagination with context %}
 {% from "flashcards/_list.html" import flashcard_grid with context %}
 {% block title %}{{ course.title }} · RStudy{% endblock %}
+{% block head %}{% if tab == "flashcards" %}{% include "_math_assets.html" %}{% endif %}{% endblock %}
 {% block content %}
 {% set completed, total, pct = course.progress %}
 {{ topbar(course.title, "Corsi", url_for("courses.index")) }}
@@ -25,11 +26,7 @@
   </div>
 </div>
 
-<div role="tablist" class="tabs tabs-border col-span-12">
-  {% for key, label in tabs.items() %}
-  <a role="tab" class="tab {{ 'tab-active' if tab == key }}" href="{{ url_for('courses.detail', course_id=course.id, tab=key) }}" {{ 'aria-selected=true' if tab == key }}>{{ label }}</a>
-  {% endfor %}
-</div>
+{{ course_tabs(course, tabs, tab) }}
 
 {% if tab == "overview" %}
 <div class="col-span-12 grid grid-cols-1 gap-4 lg:grid-cols-3">

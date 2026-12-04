@@ -126,6 +126,9 @@ async def test_maps_tab(ai_app, db_client):  # noqa: F811
     assert "mermaid.min.js" in page and "Sotto-argomento" in page
     # Stili inline permessi solo qui, per gli SVG di Mermaid; gli script restano limitati a 'self'.
     assert "style-src 'self' 'unsafe-inline'; script-src 'self';" in response.headers["Content-Security-Policy"]
+    # Studio AI e percorso rendono KaTeX: stili inline ammessi, script sempre limitati a 'self'.
     other = await db_client.get(f"{base}?tab=ai")
-    assert "unsafe-inline" not in other.headers["Content-Security-Policy"]
+    assert "style-src 'self' 'unsafe-inline'; script-src 'self';" in other.headers["Content-Security-Policy"]
     assert "mermaid.min.js" not in await other.get_data(as_text=True)
+    notes = await db_client.get(f"{base}?tab=notes")
+    assert "unsafe-inline" not in notes.headers["Content-Security-Policy"]

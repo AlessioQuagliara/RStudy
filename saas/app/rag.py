@@ -12,7 +12,7 @@ import asyncio
 import re
 
 from quart import current_app
-from sqlalchemy import Text, cast, delete, func, select
+from sqlalchemy import Text, case, cast, delete, func, select
 from sqlalchemy.dialects.postgresql import TSQUERY
 
 from . import ai
@@ -73,17 +73,39 @@ async def index_material(material: Material) -> None:
     )
 
 
-async def search(course_id, question: str) -> list[DocumentChunk]:
+def sanitize_query(text: str, limit: int = 500) -> str:
+    """Toglie comandi LaTeX, simboli e punteggiatura: `plainto_tsquery` lavora su parole italiane."""
+    without_commands = re.sub(r"\\[a-zA-Z]+", " ", text)
+    words = re.sub(r"[^0-9A-Za-zÀ-ÖØ-öø-ÿ]+", " ", without_commands)
+    return " ".join(words.split())[:limit]
+
+
+async def search(
+    course_id, question: str, prefer_lesson_id=None, exclude_material_id=None
+) -> list[DocumentChunk]:
     # plainto_tsquery mette in AND tutte le parole: in OR, una domanda in linguaggio naturale trova i passaggi
     # che ne contengono almeno una, ordinati per pertinenza.
     query = cast(func.replace(cast(func.plainto_tsquery("italian", question), Text), "&", "|"), TSQUERY)
-    rows = await db().scalars(
-        select(DocumentChunk)
-        .where(DocumentChunk.course_id == course_id, DocumentChunk.tsv.op("@@")(query))
-        .order_by(func.ts_rank(DocumentChunk.tsv, query).desc(), DocumentChunk.id)
-        .limit(TOP_K)
-    )
+    ordering = []
+    if prefer_lesson_id is not None:
+        # Prima i passaggi della lezione collegata all'esercizio, poi il resto del corso.
+        ordering.append(case((DocumentChunk.lesson_id == prefer_lesson_id, 0), else_=1))
+    ordering += [func.ts_rank(DocumentChunk.tsv, query).desc(), DocumentChunk.id]
+    conditions = [DocumentChunk.course_id == course_id, DocumentChunk.tsv.op("@@")(query)]
+    if exclude_material_id is not None:
+        # La traccia dell'esercizio non è una spiegazione: resta fuori dal contesto della guida.
+        conditions.append(DocumentChunk.material_id.is_distinct_from(exclude_material_id))
+    rows = await db().scalars(select(DocumentChunk).where(*conditions).order_by(*ordering).limit(TOP_K))
     return list(rows)
+
+
+def context_block(chunks: list[DocumentChunk]) -> str:
+    """Contesto numerato per il modello, con lo stesso formato di "Chiedi al corso"."""
+    return "\n\n---\n\n".join(f"[Fonte {i}: {c.source_label}]\n{c.content}" for i, c in enumerate(chunks, 1))
+
+
+def citations(chunks: list[DocumentChunk]) -> list[dict]:
+    return [{"source_label": c.source_label, "excerpt": c.content[:EXCERPT_CHARS]} for c in chunks]
 
 
 class NoContext(ai.AiError):
@@ -101,14 +123,14 @@ async def ask(user, course, question: str) -> CourseQuestion:
     if current_app.config["AI_PROVIDER"] not in ("openai", "fake"):
         raise ai.AiError("Il servizio AI non è configurato.")
     await ai.check_quota(user)
-    context = "\n\n---\n\n".join(f"[Fonte {i}: {c.source_label}]\n{c.content}" for i, c in enumerate(chunks, 1))
-    citations = [{"source_label": c.source_label, "excerpt": c.content[:EXCERPT_CHARS]} for c in chunks]
+    context = context_block(chunks)
+    sources = citations(chunks)
     # Nessuna transazione aperta durante la chiamata, che può durare a lungo (come process_next).
     await db().commit()
     usage: dict = {}
     answer = await asyncio.to_thread(ai.chat, prompts.COURSE_CHAT_SYSTEM, prompts.course_chat_user(question, context), False, usage)
     entry = CourseQuestion(
-        user_id=user.id, course_id=course.id, question=question, answer=answer.strip(), citations=citations,
+        user_id=user.id, course_id=course.id, question=question, answer=answer.strip(), citations=sources,
         model=ai.provider_label(), usage=usage or None,
     )
     db().add(entry)

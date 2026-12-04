@@ -1,4 +1,5 @@
-"""Backup JSON nello stesso formato dell'app desktop (backupService.ts, versione 1).
+"""Backup JSON nello stesso formato dell'app desktop (backupService.ts, versione 1), con sezioni aggiuntive che il
+desktop ignora: percorso di studio e reel (`webAiJobs`), esercizi guidati e guide (`webExercises`, `webExerciseJobs`).
 
 L'import è un upsert per id come sul desktop, ma solo su righe dell'account corrente: un id che esiste
 per un altro utente blocca l'intero import, così un file costruito ad arte non può sovrascrivere dati altrui.
@@ -12,11 +13,13 @@ from typing import Literal
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import select
 
-from ..ai import KINDS, source_hash
+from ..ai import KINDS, SOLVER_KINDS, exercise_source_hash, source_hash
 from ..rag import index_lesson_notes, index_material
 from ..db import db
 from ..materials import TEXT_MAX
-from ..models import COURSE_COLORS, EXTRACTION_STATUSES, MATERIAL_TYPES, AiJob, Course, Flashcard, Lesson, Material, utcnow
+from ..models import (
+    COURSE_COLORS, EXTRACTION_STATUSES, MATERIAL_TYPES, AiJob, Course, Exercise, Flashcard, Lesson, Material, utcnow,
+)
 
 MAX_ITEMS = 20_000
 
@@ -114,6 +117,64 @@ class PathProgress(BaseModel):
     answers: dict[str, QuizAnswer] = {}  # test in corso
 
 
+class SolverProgress(BaseModel):
+    """Progressi della risoluzione guidata (ai_jobs.progress)."""
+
+    done: list[str] = []
+    hints: list[str] = []
+    revealed: list[str] = []
+    drafts: dict[str, str] = {}
+    answer_revealed: bool = False
+
+    @field_validator("done", "hints", "revealed")
+    @classmethod
+    def _ids(cls, value):
+        value = [item.replace("\x00", "") for item in value]
+        if len(value) > 30 or any(len(item) > 40 for item in value):
+            raise ValueError("troppi id di passaggio o id troppo lunghi")
+        return value
+
+    @field_validator("drafts")
+    @classmethod
+    def _drafts(cls, value):
+        value = {key.replace("\x00", ""): text.replace("\x00", "") for key, text in value.items()}
+        if len(value) > 30 or any(len(key) > 40 or len(text) > 4000 for key, text in value.items()):
+            raise ValueError("bozze troppo lunghe")
+        return value
+
+
+class ExerciseIn(_Row):
+    courseId: uuid.UUID
+    materialId: uuid.UUID | None = None
+    lessonId: uuid.UUID | None = None
+    title: str = Field(min_length=1, max_length=200)
+    statement: str = Field(min_length=1, max_length=20_000)
+    topic: str | None = Field(None, max_length=120)
+    difficulty: int = Field(ge=1, le=5)
+    sourceLabel: str | None = Field(None, max_length=300)
+    position: int = Field(ge=0, le=10_000)
+
+
+class WebExerciseJobIn(_Row):
+    """Risoluzione guidata di un esercizio con i progressi: solo nei backup della versione web."""
+
+    exerciseId: uuid.UUID
+    result: dict
+    progress: SolverProgress | None = None
+    model: str = Field("", max_length=100)
+
+    @field_validator("model")
+    @classmethod
+    def _clean_model(cls, value):
+        return value.replace("\x00", "")
+
+    @model_validator(mode="after")
+    def _check_result(self):
+        # Stesso schema del worker: i template leggono il risultato senza altri controlli.
+        self.result = SOLVER_KINDS["exercise_guide"][1].model_validate(self.result).model_dump()
+        return self
+
+
 class WebAiJobIn(_Row):
     """Generazioni che il desktop non ha (percorso di studio con i progressi, reel): solo nei backup della versione web."""
 
@@ -140,6 +201,9 @@ class BackupIn(BaseModel):
     # Non ancora nella versione web: contati per dirlo all'utente, non importati.
     courseAiOutputs: list[dict] = Field(default=[], max_length=MAX_ITEMS)
     webAiJobs: list[WebAiJobIn] = Field(default=[], max_length=MAX_ITEMS)
+    # Esercizi guidati: sezioni proprie rispetto ai job di lezione (il desktop le ignora).
+    webExercises: list[ExerciseIn] = Field(default=[], max_length=MAX_ITEMS)
+    webExerciseJobs: list[WebExerciseJobIn] = Field(default=[], max_length=MAX_ITEMS)
 
 
 async def _existing(model, ids: list[uuid.UUID], owned) -> dict:
@@ -157,6 +221,10 @@ async def import_backup(user, raw: bytes) -> dict[str, int]:
         where = ".".join(str(p) for p in exc.errors()[0]["loc"])
         raise BackupError(f"Il file non è un backup RStudy valido (campo {where}).") from None
 
+    job_ids = [a.id for a in [*data.lessonAiOutputs, *data.webAiJobs, *data.webExerciseJobs]]
+    if len(set(job_ids)) != len(job_ids) or len({e.id for e in data.webExercises}) != len(data.webExercises):
+        raise BackupError("Il file contiene id duplicati: import annullato.")
+
     owned_course_ids = set(await db().scalars(select(Course.id).where(Course.user_id == user.id)))
     courses = await _existing(Course, [c.id for c in data.courses], lambda r: r.user_id == user.id)
     course_ids = owned_course_ids | {c.id for c in data.courses}
@@ -165,12 +233,24 @@ async def import_backup(user, raw: bytes) -> dict[str, int]:
     lesson_ids = owned_lesson_ids | {x.id for x in data.lessons}
     cards = await _existing(Flashcard, [f.id for f in data.flashcards], lambda r: r.course_id in owned_course_ids)
     materials = await _existing(Material, [m.id for m in data.materials], lambda r: r.course_id in owned_course_ids)
-    jobs = await _existing(AiJob, [a.id for a in [*data.lessonAiOutputs, *data.webAiJobs]], lambda r: r.user_id == user.id)
+    owned_material_ids = set(await db().scalars(select(Material.id).where(Material.course_id.in_(owned_course_ids))))
+    material_ids = owned_material_ids | {m.id for m in data.materials}
+    exercises = await _existing(Exercise, [e.id for e in data.webExercises], lambda r: r.course_id in owned_course_ids)
+    exercise_ids = set(exercises) | {e.id for e in data.webExercises}
+    jobs = await _existing(
+        AiJob, [a.id for a in [*data.lessonAiOutputs, *data.webAiJobs, *data.webExerciseJobs]],
+        lambda r: r.user_id == user.id,
+    )
     if any(x.courseId not in course_ids for x in data.lessons) or any(
         f.courseId not in course_ids or (f.lessonId and f.lessonId not in lesson_ids) for f in data.flashcards
     ) or any(a.lessonId not in lesson_ids for a in [*data.lessonAiOutputs, *data.webAiJobs]) or any(
         m.courseId not in course_ids or (m.lessonId and m.lessonId not in lesson_ids) for m in data.materials
-    ):
+    ) or any(
+        e.courseId not in course_ids
+        or (e.materialId and e.materialId not in material_ids)
+        or (e.lessonId and e.lessonId not in lesson_ids)
+        for e in data.webExercises
+    ) or any(w.exerciseId not in exercise_ids for w in data.webExerciseJobs):
         raise BackupError("Il file fa riferimento a corsi o lezioni che non contiene: import annullato.")
 
     for c in data.courses:
@@ -212,6 +292,21 @@ async def import_backup(user, raw: bytes) -> dict[str, int]:
         db().add(material)
         imported_materials.append(material)
     await db().flush()
+
+    exercise_by_id = {}
+    for e in data.webExercises:
+        exercise = exercises.get(e.id) or Exercise(id=e.id)
+        exercise.course_id, exercise.material_id, exercise.lesson_id = e.courseId, e.materialId, e.lessonId
+        exercise.title = e.title.replace("\x00", "")
+        exercise.statement = e.statement.replace("\x00", "")
+        exercise.topic = e.topic.replace("\x00", "") if e.topic else None
+        exercise.difficulty, exercise.position = e.difficulty, e.position
+        exercise.source_label = e.sourceLabel.replace("\x00", "") if e.sourceLabel else None
+        exercise.created_at, exercise.updated_at = e.createdAt, e.updatedAt
+        db().add(exercise)
+        exercise_by_id[e.id] = exercise
+    await db().flush()
+
     # Passaggi per "Chiedi al corso" di appunti e materiali importati.
     for lesson in lesson_by_id.values():
         await index_lesson_notes(lesson)
@@ -236,6 +331,7 @@ async def import_backup(user, raw: bytes) -> dict[str, int]:
         except ValueError:
             raise BackupError("Il file contiene uno studio AI non leggibile: import annullato.") from None
         job = jobs.get(a.id) or AiJob(id=a.id, user_id=user.id)
+        job.material_id = job.exercise_id = None
         job.lesson_id, job.kind, job.status, job.model = a.lessonId, "study_pack", "ready", a.model
         # Stesso hash del worker: rigenerare con gli stessi appunti riusa questo risultato.
         job.source_hash, job.result = source_hash(lesson), pack
@@ -245,8 +341,22 @@ async def import_backup(user, raw: bytes) -> dict[str, int]:
     for w in data.webAiJobs:
         lesson = lesson_by_id.get(w.lessonId) or await db().get(Lesson, w.lessonId)
         job = jobs.get(w.id) or AiJob(id=w.id, user_id=user.id)
+        job.material_id = job.exercise_id = None
         job.lesson_id, job.kind, job.status, job.model = w.lessonId, w.kind, "ready", w.model
         job.source_hash, job.result = source_hash(lesson, w.kind), w.result
+        job.progress = w.progress.model_dump(exclude_none=True) if w.progress else None
+        job.created_at, job.updated_at = w.createdAt, w.updatedAt
+        db().add(job)
+
+    for w in data.webExerciseJobs:
+        exercise = exercise_by_id.get(w.exerciseId) or await db().get(Exercise, w.exerciseId)
+        if exercise is None:
+            raise BackupError("Il file fa riferimento a un esercizio che non contiene: import annullato.")
+        job = jobs.get(w.id) or AiJob(id=w.id, user_id=user.id)
+        job.lesson_id = job.material_id = None
+        job.exercise_id, job.kind, job.status, job.model = w.exerciseId, "exercise_guide", "ready", w.model
+        job.source_hash = exercise_source_hash(exercise)
+        job.result = w.result
         job.progress = w.progress.model_dump(exclude_none=True) if w.progress else None
         job.created_at, job.updated_at = w.createdAt, w.updatedAt
         db().add(job)
@@ -257,6 +367,7 @@ async def import_backup(user, raw: bytes) -> dict[str, int]:
         "lessons": len(data.lessons),
         "flashcards": len(data.flashcards),
         "studies": len(data.lessonAiOutputs) + len(data.webAiJobs),
+        "exercises": len(data.webExercises),
         "materials": len(data.materials),
         "skipped_course_summaries": len(data.courseAiOutputs),
     }
@@ -280,10 +391,27 @@ async def export_backup(user) -> dict:
     lessons = (await db().scalars(select(Lesson).where(Lesson.course_id.in_(course_ids)).order_by(Lesson.created_at))).all()
     cards = (await db().scalars(select(Flashcard).where(Flashcard.course_id.in_(course_ids)).order_by(Flashcard.created_at))).all()
     materials = (await db().scalars(select(Material).where(Material.course_id.in_(course_ids)).order_by(Material.created_at))).all()
+    exercises = (await db().scalars(select(Exercise).where(Exercise.course_id.in_(course_ids)).order_by(Exercise.created_at))).all()
+    latest_guides = {}
+    for job in await db().scalars(
+        select(AiJob)
+        .where(
+            AiJob.user_id == user.id, AiJob.status == "ready", AiJob.kind == "exercise_guide",
+            AiJob.exercise_id.is_not(None),
+        )
+        .order_by(AiJob.created_at)
+    ):
+        latest_guides[job.exercise_id] = job
     # Ultimo studio AI pronto per lezione, come lesson_ai_outputs del desktop (uno per lezione).
     latest = {}
     for job in await db().scalars(
-        select(AiJob).where(AiJob.user_id == user.id, AiJob.status == "ready").order_by(AiJob.created_at)
+        select(AiJob)
+        .where(
+            AiJob.user_id == user.id, AiJob.status == "ready",
+            # Solo i job di lezione: quelli del solver (materiale/esercizio) non hanno lessonId e hanno sezioni proprie.
+            AiJob.lesson_id.is_not(None), AiJob.kind.in_(("study_pack", "exercise_set", "reels")),
+        )
+        .order_by(AiJob.created_at)
     ):
         latest[job.lesson_id, job.kind] = job
     packs = {lesson_id: job for (lesson_id, kind), job in latest.items() if kind == "study_pack"}
@@ -332,5 +460,21 @@ async def export_backup(user) -> dict:
             {"id": str(job.id), "lessonId": str(job.lesson_id), "kind": kind, "result": job.result,
              "progress": job.progress, "model": job.model or "", "createdAt": _iso(job.created_at), "updatedAt": _iso(job.updated_at)}
             for (_, kind), job in latest.items() if kind != "study_pack"
+        ],
+        # Esercizi guidati e ultima guida pronta per esercizio: sezioni ignorate dal desktop.
+        "webExercises": [
+            {"id": str(e.id), "courseId": str(e.course_id),
+             "materialId": str(e.material_id) if e.material_id else None,
+             "lessonId": str(e.lesson_id) if e.lesson_id else None,
+             "title": e.title, "statement": e.statement, "topic": e.topic, "difficulty": e.difficulty,
+             "sourceLabel": e.source_label, "position": e.position,
+             "createdAt": _iso(e.created_at), "updatedAt": _iso(e.updated_at)}
+            for e in exercises
+        ],
+        "webExerciseJobs": [
+            {"id": str(job.id), "exerciseId": str(job.exercise_id), "result": job.result,
+             "progress": job.progress, "model": job.model or "",
+             "createdAt": _iso(job.created_at), "updatedAt": _iso(job.updated_at)}
+            for job in latest_guides.values()
         ],
     }

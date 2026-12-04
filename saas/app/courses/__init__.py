@@ -16,13 +16,14 @@ from ..models import (
     COURSE_COLORS, COURSE_STATUSES, LESSON_STATUSES, MATERIAL_TYPES, AiJob, Course, CourseQuestion, Flashcard, Lesson,
     Material, utcnow,
 )
-from ..web import login_required, paginate
+from ..web import MATH_CSP, login_required, paginate
 
 bp = Blueprint("courses", __name__, url_prefix="/courses")
 
 NOTES_MAX = 200_000
 COURSE_TABS = {
-    "overview": "Panoramica", "lessons": "Lezioni", "materials": "Materiali", "flashcards": "Flashcard", "ask": "Chiedi al corso",
+    "overview": "Panoramica", "lessons": "Lezioni", "materials": "Materiali", "exercises": "Esercizi",
+    "flashcards": "Flashcard", "ask": "Chiedi al corso",
 }
 QUESTION_MAX = 2000
 QUESTIONS_SHOWN = 20
@@ -152,6 +153,9 @@ async def detail(course_id):
     tab = request.args.get("tab", "overview")
     if tab not in COURSE_TABS:
         tab = "overview"
+    if tab == "exercises":
+        # La palestra ha una pagina sua, con la stessa barra delle schede.
+        return redirect(url_for("solver.index", course_id=course.id))
     flashcards = materials = questions = None
     if tab == "ask":
         recent = await db().scalars(
@@ -163,10 +167,13 @@ async def detail(course_id):
         flashcards = await paginate(select(Flashcard).where(Flashcard.course_id == course.id).order_by(Flashcard.created_at.desc()))
     elif tab == "materials":
         materials = (await db().scalars(select(Material).where(Material.course_id == course.id).order_by(Material.created_at.desc()))).all()
-    return await render_template(
+    response = await make_response(await render_template(
         "courses/detail.html", course=course, tab=tab, tabs=COURSE_TABS, flashcards=flashcards, materials=materials,
         material_types=MATERIAL_TYPES, questions=questions, question_max=QUESTION_MAX, ai_label=ai.provider_label(),
-    )
+    ))
+    if tab == "flashcards":
+        response.headers["Content-Security-Policy"] = MAPS_CSP
+    return response
 
 
 @bp.post("/<uuid:course_id>/ask")
@@ -292,11 +299,8 @@ async def create_lesson(course_id):
 
 
 LESSON_TABS = {"notes": "Appunti", "ai": "Studio AI", "path": "Studia passo passo", "maps": "Schemi", "reels": "Reel"}
-# Mermaid scrive <style> e attributi style nell'SVG: solo la scheda Schemi li permette, gli script restano 'self'.
-MAPS_CSP = (
-    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
-    "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
-)
+# Mermaid e KaTeX scrivono attributi style: le schede che li usano permettono gli stili inline, gli script restano 'self'.
+MAPS_CSP = MATH_CSP
 
 
 async def _latest_ready(lesson: Lesson, kind: str) -> AiJob | None:
@@ -343,12 +347,14 @@ async def _render_lesson(lesson: Lesson, tab: str, status: int = 200):
         topic=topic,
         progress=(path_job.progress if path_job else None) or {},
         path_outdated=bool(path_job) and path_job.source_hash != ai.source_hash(lesson, "exercise_set"),
+        pack_outdated=bool(pack_job) and pack_job.source_hash != ai.source_hash(lesson, "study_pack"),
         concept_map=mindmap(f"Lezione {lesson.lesson_number}: {lesson.title}", pack_job.result["study_outline"]) if pack_job else None,
         ai_active=any(j.status in ("queued", "running") for j in jobs.values()),
         ai_label=ai.provider_label(),
         quota=await ai.quota(g.user),
     ), status)
-    if tab == "maps":
+    if tab in ("maps", "ai", "path"):
+        # Mermaid e KaTeX scrivono attributi style; gli script restano 'self'.
         response.headers["Content-Security-Policy"] = MAPS_CSP
     return response
 
@@ -479,10 +485,12 @@ async def exercises(course_id, lesson_id):
     understood = to_review = None
     if current is None and checked is None:
         understood, to_review = topic_results(topic_count, questions, answers)
-    return await render_template(
+    response = await make_response(await render_template(
         "courses/exercises.html", lesson=lesson, exercise_set=job.result, job=job, questions=questions, answers=answers,
         current=current, checked=checked, understood=understood, to_review=to_review,
-    )
+    ))
+    response.headers["Content-Security-Policy"] = MAPS_CSP
+    return response
 
 
 @bp.post("/<uuid:course_id>/lessons/<uuid:lesson_id>/delete")

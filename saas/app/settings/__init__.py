@@ -71,6 +71,8 @@ async def import_():
         f"Importati {counts['courses']} corsi, {counts['lessons']} lezioni, {counts['materials']} materiali, "
         f"{counts['flashcards']} flashcard e {counts['studies']} studi AI."
     )
+    if counts.get("exercises"):
+        message += f" Inclusi {counts['exercises']} esercizi guidati."
     if counts["skipped_course_summaries"]:
         message += (
             f" Non importati {counts['skipped_course_summaries']} riassunti del corso:"

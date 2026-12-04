@@ -27,7 +27,7 @@
   {% set pct = (ai_used / ai_limit * 100) if ai_limit else 100 %}
   <p class="text-sm">{{ ai_used }} / {{ ai_limit }} richieste AI utilizzate {{ ai_period }}</p>
   <progress class="progress w-full {{ 'progress-error' if pct >= 100 else 'progress-warning' if pct >= 80 else 'progress-primary' }}" value="{{ ai_used }}" max="{{ ai_limit }}"></progress>
-  <p class="text-base-content/60 text-xs">{{ ai_limit - ai_used }} disponibili. {{ "Il limite si rinnova ogni giorno a mezzanotte." if current_user.has_access else "Piano gratis: il limite si rinnova il primo del mese." }} Generazioni e domande a "Chiedi al corso" contano allo stesso modo; rigenerare con gli stessi appunti non consuma il limite.</p>
+  <p class="text-base-content/60 text-xs">{{ ai_limit - ai_used }} disponibili. {{ "Il limite si rinnova ogni giorno a mezzanotte." if current_user.has_access else "Piano gratis: il limite si rinnova il primo del mese." }} Generazioni AI (studio, percorso, reel, esercizi) e domande a "Chiedi al corso" contano allo stesso modo; riusare lo stesso contenuto non consuma il limite.</p>
   {% if ai_label %}<p class="text-base-content/40 text-xs">Modello: {{ ai_label }}</p>{% endif %}
 {% endcall %}
 
@@ -53,7 +53,7 @@
 {% call card() %}
   <h2 class="card-title">Backup</h2>
   <p class="text-base-content/60 text-sm">
-    Il backup esporta corsi, lezioni, materiali, flashcard e studi AI in un file JSON nello stesso formato dell'app desktop.
+    Il backup esporta corsi, lezioni, materiali, flashcard, studi AI ed esercizi guidati (con bozze e progressi) in un file JSON nello stesso formato dell'app desktop.
     Puoi importare qui il backup esportato dall'app desktop (Impostazioni → Esporta backup JSON): i dati con lo stesso
     id vengono aggiornati, gli altri aggiunti. Dei materiali si importa il testo estratto, non il file; i riassunti del corso non sono ancora disponibili nella versione web.
   </p>

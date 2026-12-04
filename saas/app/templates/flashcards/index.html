@@ -2,6 +2,7 @@
 {% from "_ui.html" import topbar, empty_state, pagination with context %}
 {% from "flashcards/_list.html" import flashcard_grid with context %}
 {% block title %}Flashcard · RStudy{% endblock %}
+{% block head %}{% include "_math_assets.html" %}{% endblock %}
 {% block content %}
 {{ topbar("Flashcard") }}
 <form method="get" class="col-span-12 flex flex-wrap gap-2">

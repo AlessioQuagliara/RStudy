@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% from "_ui.html" import topbar, empty_state, csrf, course_tabs %}
+{% block title %}Esercizi · {{ course.title }} · RStudy{% endblock %}
+{% block head %}{% if active_extract %}<meta http-equiv="refresh" content="3" />{% endif %}{% endblock %}
+{% block content %}
+{{ topbar("Esercizi guidati", course.title, url_for("courses.detail", course_id=course.id)) }}
+{{ course_tabs(course, tabs, "exercises") }}
+
+{% macro exercise_row(ex, info) %}
+<a class="bg-base-100 border-base-300 hover:bg-base-200 rounded-box flex w-full items-center gap-3 border p-3 transition-colors" href="{{ url_for('solver.exercise', course_id=course.id, exercise_id=ex.id) }}">
+  <span class="bg-primary/10 text-primary flex size-9 shrink-0 items-center justify-center rounded-full">{{ icon("target", "size-4") }}</span>
+  <span class="min-w-0 flex-1">
+    <span class="block truncate font-medium">{{ ex.title }}</span>
+    <span class="text-base-content/60 block truncate text-xs">{{ ex.topic or "Senza argomento" }} · Difficoltà {{ ex.difficulty }}/5{% if ex.source_label %} · {{ ex.source_label }}{% endif %}</span>
+  </span>
+  {% if info.ready %}
+  <span class="badge badge-success badge-sm shrink-0">{{ info.done }}/{{ info.total }} passaggi</span>
+  {% elif info.active %}
+  <span class="badge badge-info badge-sm shrink-0">Guida in preparazione</span>
+  {% elif info.failed %}
+  <span class="badge badge-error badge-sm shrink-0">Riprova la guida</span>
+  {% else %}
+  <span class="badge badge-ghost badge-sm shrink-0">Guida da preparare</span>
+  {% endif %}
+</a>
+{% endmacro %}
+
+{% macro extraction_button(item, label="Estrai esercizi") %}
+<form method="post" action="{{ url_for('solver.extract', course_id=course.id, material_id=item.material.id) }}"
+  {% if item.count %}data-confirm="Riestrarre questo file sostituisce gli esercizi attuali e i loro progressi. Continuare?"{% endif %}>
+  {{ csrf() }}
+  <button type="submit" class="btn btn-primary btn-sm">{{ icon("sparkles") }} {{ label }}</button>
+</form>
+{% endmacro %}
+
+{% macro material_card(item) %}
+<div class="bg-base-200 rounded-box p-4">
+  <div class="flex flex-wrap items-start justify-between gap-2">
+    <div class="min-w-0">
+      <p class="truncate font-medium">{{ item.material.title }}</p>
+      <p class="text-base-content/50 text-xs">{{ item.material.original_filename }} · {{ (item.material.file_size / 1024) | round | int }} KB · {{ material_types.get(item.material.material_type, "Altro") }}</p>
+    </div>
+    <span class="badge badge-ghost shrink-0">{{ item.count }} {{ "esercizio" if item.count == 1 else "esercizi" }}</span>
+  </div>
+  <div class="mt-3 flex flex-wrap items-center gap-2 text-sm">
+    {% if not item.has_text %}
+    <span class="text-warning">Testo non estraibile (PDF scansionato?): aggiungi l'esercizio a mano.</span>
+    {% elif item.job and item.job.status in ("queued", "running") %}
+    <span role="status" class="flex items-center gap-2"><span class="loading loading-spinner loading-xs"></span> {{ "Estrazione in coda" if item.job.status == "queued" else "Estrazione in corso" }}… la pagina si aggiorna da sola.</span>
+    {% elif item.job and item.job.status == "failed" %}
+    <div role="alert" class="alert alert-error w-full py-2 text-sm">{{ item.job.error }}</div>
+    {% if ai_label %}{{ extraction_button(item, "Riprova") }}{% endif %}
+    {% elif item.job and item.outdated %}
+    <span class="text-base-content/60">Estrazione di una versione precedente: rigenerala per avere gli esercizi aggiornati.</span>
+    {% if ai_label %}{{ extraction_button(item, "Rigenera estrazione") }}{% endif %}
+    {% elif item.job %}
+      {% if item.count %}
+      <span class="text-base-content/60">Esercizi estratti da questo file.</span>
+      {% else %}
+      <span class="text-base-content/60">Nessun esercizio riconosciuto in questo file: puoi aggiungerlo a mano.</span>
+      {% endif %}
+    {% elif item.count %}
+    <span class="text-base-content/60">Esercizi già presenti (per esempio da un backup).</span>
+    {% elif ai_label %}
+    {{ extraction_button(item) }}
+    {% else %}
+    <span class="text-base-content/60">Servizio AI non configurato.</span>
+    {% endif %}
+  </div>
+  {% if exercises_by_material.get(item.material.id) %}
+  <ul class="mt-3 flex flex-col gap-2">
+    {% for ex in exercises_by_material[item.material.id] %}
+    <li>{{ exercise_row(ex, guide_info[ex.id]) }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endmacro %}
+
+<div class="col-span-12 flex flex-wrap items-center gap-2 text-sm">
+  {% if ai_label %}
+  <span class="badge badge-ghost">Modello: {{ ai_label }}</span>
+  {% set used, limit, period = quota %}
+  <span class="text-base-content/60">Richieste AI rimaste {{ period }}: {{ [limit - used, 0] | max }}</span>
+  {% if not current_user.has_access %}<a class="link text-xs" href="{{ url_for('billing.index') }}">Piano gratis: abbonati per averne di più</a>{% endif %}
+  {% else %}
+  <div role="alert" class="alert alert-warning">Il servizio AI non è configurato: puoi aggiungere esercizi a mano, ma non estrarli né preparare la guida.</div>
+  {% endif %}
+</div>
+
+<div class="col-span-12 mx-auto grid w-full max-w-5xl gap-5 lg:grid-cols-3">
+  <section class="flex flex-col gap-4 lg:col-span-2">
+    <div class="bg-base-200 rounded-box p-5">
+      <h2 class="text-xl font-semibold">Le prove del corso, un passaggio alla volta</h2>
+      <p class="text-base-content/70 mt-1 text-sm">
+        Carica le prove d'esame o i fogli di esercizi nella scheda Materiali scegliendo il tipo <strong>Esercizio</strong>.
+        L'AI estrae gli esercizi dal testo, poi per ognuno prepara una risoluzione guidata con suggerimenti, spiegazioni
+        dalle lezioni e il passaggio svolto da confrontare con il tuo. Tu scrivi i passaggi nell'editor LaTeX.
+      </p>
+    </div>
+
+    {% if exercise_materials %}
+    {% for item in exercise_materials %}{{ material_card(item) }}{% endfor %}
+    {% elif not manual_exercises and not other_materials %}
+    {% call empty_state("notebook-pen", "Nessun esercizio", "Importa un PDF, un DOCX o un testo con le prove del corso: l'AI estrae gli esercizi e li prepara uno alla volta.") %}
+    <a class="btn btn-primary btn-sm" href="{{ url_for('courses.detail', course_id=course.id, tab='materials') }}">{{ icon("upload") }} Vai ai materiali</a>
+    {% endcall %}
+    {% endif %}
+
+    {% if other_materials %}
+    <details class="bg-base-200 rounded-box p-4">
+      <summary class="cursor-pointer font-medium">Altri file con testo ({{ other_materials | length }})</summary>
+      <p class="text-base-content/60 mt-1 text-xs">Se un file di esercizi è stato caricato con un altro tipo, puoi comunque estrarre da qui.</p>
+      <div class="mt-3 flex flex-col gap-3">
+        {% for item in other_materials %}{{ material_card(item) }}{% endfor %}
+      </div>
+    </details>
+    {% endif %}
+
+    {% if manual_exercises %}
+    <div class="bg-base-200 rounded-box p-4">
+      <h3 class="mb-2 font-semibold">Aggiunti a mano</h3>
+      <ul class="flex flex-col gap-2">
+        {% for ex in manual_exercises %}<li>{{ exercise_row(ex, guide_info[ex.id]) }}</li>{% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </section>
+
+  <aside class="flex flex-col gap-4">
+    <div class="bg-base-200 rounded-box p-4">
+      <h2 class="font-semibold">{{ icon("plus", "size-4") }} Aggiungi un esercizio</h2>
+      <p class="text-base-content/60 mt-1 text-xs">Utile per i PDF scansionati o per un esercizio del professore. Il testo può contenere LaTeX tra <code>$...$</code>.</p>
+      <details class="mt-3">
+        <summary class="btn btn-outline btn-sm w-full">Incolla il testo</summary>
+        <form method="post" action="{{ url_for('solver.new', course_id=course.id) }}" class="mt-3 flex flex-col gap-2">
+          {{ csrf() }}
+          <input name="title" class="input input-bordered input-sm" placeholder="Titolo (es. Limite con forma indeterminata)" maxlength="200" required aria-label="Titolo dell'esercizio" />
+          <textarea name="statement" class="textarea textarea-bordered min-h-32 text-sm" placeholder="Testo dell'esercizio. Es: Calcola $\lim_{x\to 0} \frac{\sin x}{x}$." maxlength="20000" required aria-label="Testo dell'esercizio"></textarea>
+          <input name="topic" class="input input-bordered input-sm" placeholder="Argomento (es. Limiti)" maxlength="120" aria-label="Argomento" />
+          <select name="difficulty" class="select select-bordered select-sm" aria-label="Difficoltà">
+            {% for n in range(1, 6) %}<option value="{{ n }}" {{ 'selected' if n == 3 }}>Difficoltà {{ n }}/5</option>{% endfor %}
+          </select>
+          <button type="submit" class="btn btn-primary btn-sm">Aggiungi esercizio</button>
+        </form>
+      </details>
+    </div>
+
+    <div class="bg-base-200 rounded-box p-4 text-sm">
+      <h2 class="font-semibold">Come funziona</h2>
+      <ol class="text-base-content/70 mt-2 list-decimal space-y-1 pl-5 text-xs">
+        <li>L'AI estrae gli esercizi dal file, uno per riga, con il testo in LaTeX.</li>
+        <li>Apri un esercizio e prepara la risoluzione guidata.</li>
+        <li>Scrivi il tuo passaggio nell'editor, con l'anteprima KaTeX.</li>
+        <li>Se ti blocchi, sblocca il suggerimento o il passaggio svolto e confronta.</li>
+        <li>Segna i passaggi fatti: alla fine vedi la soluzione completa e le fonti usate.</li>
+      </ol>
+    </div>
+  </aside>
+</div>
+{% endblock %}

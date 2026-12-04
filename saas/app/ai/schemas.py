@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -129,6 +129,99 @@ class Quiz(BaseModel):
 def _check_unique_ids(items) -> None:
     if len({e.id for e in items}) != len(items):
         raise ValueError("Ogni id di esercizio deve essere unico")
+
+
+# ---------- esercizi guidati ----------
+# Un backslash singolo davanti a n/t/f/r/b diventa un carattere di controllo nel JSON: questi validator
+# trasformano l'output corrotto in un errore di validazione, che il worker ripara con un secondo tentativo.
+
+SlugId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")]
+ExerciseStatement = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20_000)]
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+GoalText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+HintText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+ExplanationText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
+AnswerText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
+
+
+def _no_control(value: str | None) -> str | None:
+    if value is not None and any(ord(c) < 32 and c != "\n" for c in value):
+        raise ValueError("contiene caratteri di controllo: controlla i backslash di LaTeX")
+    return value
+
+
+class ExtractedExercise(BaseModel):
+    """Un esercizio letto da un file del corso, con il testo in semplice+LaTeX."""
+
+    title: ShortText
+    statement: ExerciseStatement
+    topic: str | None = Field(None, max_length=120)
+    difficulty: int = Field(3, ge=1, le=5)
+    # Posizione nel documento ("Esercizio 3", "Punto 2"), non il nome del file.
+    sourceLabel: str | None = Field(None, max_length=300)
+
+    _clean = field_validator("title", "statement", "topic", "sourceLabel")(_no_control)
+
+
+class ExtractedExerciseSet(BaseModel):
+    """Risultato dell'estrazione: lista vuota se il documento non contiene esercizi."""
+
+    exercises: list[ExtractedExercise] = Field(default=[], max_length=20)
+
+
+class Citation(BaseModel):
+    source_label: str = Field(max_length=500)
+    excerpt: str = Field(max_length=2000)
+
+    _clean = field_validator("source_label", "excerpt")(lambda value: value.replace("\x00", ""))
+
+
+class GuideStep(BaseModel):
+    """Un passaggio della risoluzione guidata: obiettivo, aiuto progressivo e passaggio svolto."""
+
+    id: SlugId
+    title: ShortText
+    goal: GoalText
+    hint: HintText
+    explanation: ExplanationText
+    # Formula chiave già completa di delimitatori LaTeX ($...$ o $$...$$); vuota se il passaggio non ha una formula.
+    formula: str = Field("", max_length=2000)
+    result: ExplanationText
+    commonMistake: str | None = Field(None, max_length=2000)
+
+    _clean = field_validator("title", "goal", "hint", "explanation", "formula", "result", "commonMistake")(_no_control)
+
+
+class ExerciseGuide(BaseModel):
+    """Risoluzione guidata di un esercizio complesso (ai_jobs.result per kind=exercise_guide)."""
+
+    title: ShortText
+    # Strategia generale, visibile prima dei passaggi.
+    approach: ExplanationText
+    prerequisites: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]] = Field(
+        default=[], max_length=8
+    )
+    steps: list[GuideStep] = Field(min_length=2, max_length=12)
+    answer: AnswerText
+    # Cosa manca negli appunti/materiali; la guida resta comunque svolgibile con metodi standard.
+    missingContext: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]] = Field(
+        default=[], max_length=8
+    )
+    # Aggiunte dal worker con i passaggi RAG usati; il modello non le scrive.
+    citations: list[Citation] = Field(default=[], max_length=10)
+
+    _clean = field_validator("title", "approach", "answer")(_no_control)
+
+    @field_validator("prerequisites", "missingContext")
+    @classmethod
+    def _clean_lists(cls, value):
+        # JSONB rifiuta NUL: un backup costruito ad arte non deve far fallire l'import con un 500.
+        return [item.replace("\x00", "") for item in value]
+
+    @model_validator(mode="after")
+    def _unique_step_ids(self):
+        _check_unique_ids(self.steps)
+        return self
 
 
 # ---------- reel ----------

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_ui.html" import topbar, card as card_box, empty_state %}
 {% block title %}Ripasso · RStudy{% endblock %}
+{% block head %}{% include "_math_assets.html" %}{% endblock %}
 {% block content %}
 {{ topbar("Ripasso", "Flashcard", url_for("flashcards.index")) }}
 {% call card_box() %}
@@ -12,9 +13,9 @@
     <summary class="card bg-base-100 border-base-300 min-h-48 w-full cursor-pointer list-none border shadow-md">
       <div class="card-body items-center justify-center text-center">
         <p class="text-base-content/40 mb-2 text-xs group-open:hidden">Fronte: clicca per girare</p>
-        <p class="text-lg whitespace-pre-wrap group-open:hidden">{{ card.front }}</p>
+        <p class="text-lg whitespace-pre-wrap group-open:hidden" data-math>{{ card.front }}</p>
         <p class="text-base-content/40 mb-2 hidden text-xs group-open:block">Retro</p>
-        <p class="hidden text-lg whitespace-pre-wrap group-open:block">{{ card.back }}</p>
+        <p class="hidden text-lg whitespace-pre-wrap group-open:block" data-math>{{ card.back }}</p>
       </div>
     </summary>
     <form method="post" action="{{ url_for('flashcards.review', card_id=card.id, course=course_id) }}" class="mt-4 flex justify-center gap-2">

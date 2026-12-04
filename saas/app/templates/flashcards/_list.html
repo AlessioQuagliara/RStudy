@@ -4,8 +4,8 @@
   {% for card in cards %}
   <div class="card bg-base-100 border-base-300 border">
     <div class="card-body gap-2 p-4">
-      <p class="text-sm font-medium whitespace-pre-wrap">{{ card.front }}</p>
-      <p class="text-base-content/60 text-xs whitespace-pre-wrap">{{ card.back }}</p>
+      <p class="text-sm font-medium whitespace-pre-wrap" data-math>{{ card.front }}</p>
+      <p class="text-base-content/60 text-xs whitespace-pre-wrap" data-math>{{ card.back }}</p>
       <div class="mt-1 flex items-center justify-between">
         <div class="flex flex-wrap items-center gap-1">
           <span class="badge badge-ghost badge-xs">{{ difficulties[card.difficulty] }}</span>

@@ -22,6 +22,11 @@
 .legal a { @apply link link-primary; }
 .legal table { @apply table table-sm mb-3; }
 
+/* KaTeX: le formule lunghe scorrono invece di allargare la pagina; l'anteprima dell'editor resta compatta. */
+.katex-display { @apply overflow-x-auto overflow-y-hidden py-1; }
+.math-preview .katex-display { @apply my-0; }
+.math-preview { @apply leading-relaxed; }
+
 /* Testo delle lezioni dei corsi gratuiti (render_md in app/free_courses). */
 .lesson-text h3 { @apply mt-6 mb-2 text-lg font-semibold; }
 .lesson-text p, .lesson-text li { @apply text-base-content/90 leading-relaxed; }

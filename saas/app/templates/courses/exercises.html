@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_ui.html" import topbar, csrf %}
 {% block title %}Test · Lezione {{ lesson.lesson_number }} · RStudy{% endblock %}
+{% block head %}{% include "_math_assets.html" %}{% endblock %}
 {% block content %}
 {% set path_url = url_for("courses.lesson", course_id=lesson.course_id, lesson_id=lesson.id, tab="path") %}
 {{ topbar(exercise_set.title, "Lezione " ~ lesson.lesson_number ~ ": " ~ lesson.title, path_url) }}
@@ -19,7 +20,7 @@
 
   <section class="bg-base-200 rounded-box p-5 sm:p-6">
     <p class="mb-2"><span class="badge badge-ghost badge-sm">{{ stages.get(q.stage) or "Livello " ~ q.difficulty }}</span></p>
-    <h2 class="text-lg font-semibold whitespace-pre-wrap sm:text-xl">{{ q.question }}</h2>
+    <h2 class="text-lg font-semibold whitespace-pre-wrap sm:text-xl" data-math>{{ q.question }}</h2>
   </section>
 
   {% if checked %}
@@ -28,7 +29,7 @@
     {% for opt in checked.options %}
     {% set right, chosen = opt == checked.correctAnswer, opt == a.answer %}
     <li class="rounded-box flex items-center gap-3 border-2 p-4 {{ 'border-success bg-success/10' if right else 'border-error bg-error/10' if chosen else 'border-base-300' }}">
-      <span class="flex-1 whitespace-pre-wrap">{{ opt }}</span>
+      <span class="flex-1 whitespace-pre-wrap" data-math>{{ opt }}</span>
       {% if right %}{{ icon("circle-check", "text-success size-5 shrink-0") }}<span class="sr-only">(risposta corretta)</span>
       {% elif chosen %}{{ icon("circle-x", "text-error size-5 shrink-0") }}<span class="sr-only">(la tua risposta)</span>{% endif %}
     </li>
@@ -36,7 +37,7 @@
   </ul>
   <section role="status" class="rounded-box p-5 {{ 'bg-success/15' if a.correct else 'bg-error/15' }}">
     <p class="mb-2 font-semibold {{ 'text-success' if a.correct else 'text-error' }}">{{ "Corretto!" if a.correct else "Non corretto." }}</p>
-    <p class="whitespace-pre-wrap">{{ checked.explanation }}</p>
+    <p class="whitespace-pre-wrap" data-math>{{ checked.explanation }}</p>
   </section>
   <div class="bg-base-100/80 sticky bottom-0 py-3 backdrop-blur">
     <a class="btn btn-primary btn-lg w-full" href="{{ url_for('courses.exercises', course_id=lesson.course_id, lesson_id=lesson.id) }}">{{ "Avanti" if current else "Vedi i risultati" }}</a>
@@ -51,7 +52,7 @@
       {% for opt in current.options %}
       <label class="rounded-box border-base-300 hover:bg-base-200 has-[:checked]:border-primary has-[:checked]:bg-primary/10 flex cursor-pointer items-center gap-3 border-2 p-4 transition-colors">
         <input type="radio" class="radio radio-primary" name="answer" value="{{ opt }}" required />
-        <span class="flex-1 whitespace-pre-wrap">{{ opt }}</span>
+        <span class="flex-1 whitespace-pre-wrap" data-math>{{ opt }}</span>
       </label>
       {% endfor %}
     </fieldset>
@@ -78,7 +79,7 @@
     <div class="rounded-box bg-success/10 p-4">
       <p class="text-success mb-2 flex items-center gap-2 text-sm font-semibold">{{ icon("check", "size-4") }} Argomenti capiti</p>
       {% if not understood %}<p class="text-base-content/60 text-sm">Ancora nessuno: ci arrivi!</p>{% endif %}
-      <ul class="flex flex-col gap-1 text-sm">{% for i in understood %}<li>{{ topics[i].title }}</li>{% endfor %}</ul>
+      <ul class="flex flex-col gap-1 text-sm">{% for i in understood %}<li data-math>{{ topics[i].title }}</li>{% endfor %}</ul>
     </div>
     <div class="rounded-box bg-warning/10 p-4">
       <p class="text-warning mb-2 flex items-center gap-2 text-sm font-semibold">{{ icon("book-open", "size-4") }} Da ripassare</p>
@@ -86,7 +87,7 @@
       <ul class="flex flex-col gap-2 text-sm">
         {% for i in to_review %}
         <li class="flex flex-col items-start gap-1">
-          <span>{{ topics[i].title }}</span>
+          <span data-math>{{ topics[i].title }}</span>
           <a class="btn btn-xs btn-outline" href="{{ url_for('courses.lesson', course_id=lesson.course_id, lesson_id=lesson.id, tab='path', topic=i) }}">Rivedi la spiegazione</a>
         </li>
         {% endfor %}

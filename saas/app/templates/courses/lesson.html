@@ -10,6 +10,8 @@
 <script src="{{ url_for('static', filename='diagrams.js') }}" defer></script>
 {% elif tab == "reels" %}
 <script src="{{ url_for('static', filename='reels.js') }}" defer></script>
+{% elif tab in ("ai", "path") %}
+{% include "_math_assets.html" %}
 {% endif %}
 {% endblock %}
 {% block content %}
@@ -81,13 +83,19 @@
 {% call card() %}
   <h2 class="card-title">Studio AI</h2>
   {% if pack_job %}{{ job_status(pack_job, "Studio AI") }}{% endif %}
+  {% if pack and pack_outdated and ai_label and not (pack_job and pack_job.status in ("queued", "running")) %}
+  <div role="status" class="alert mt-2 flex flex-wrap justify-between gap-2 text-sm">
+    <span>Questo Studio AI è stato generato con una versione precedente, senza LaTeX: rigeneralo per vedere le formule con KaTeX.</span>
+    {{ generate_button("study_pack", "Rigenera", "btn-sm") }}
+  </div>
+  {% endif %}
   {% if pack %}
   <h3 class="mt-2 font-semibold">Riepilogo</h3>
-  <p class="text-sm whitespace-pre-wrap">{{ pack.summary_markdown }}</p>
+  <p class="text-sm whitespace-pre-wrap" data-math>{{ pack.summary_markdown }}</p>
   {% if pack.key_points %}
   <h3 class="mt-4 font-semibold">Punti chiave</h3>
   <ul class="list-disc pl-5 text-sm">
-    {% for kp in pack.key_points %}<li><strong>{{ kp.title }}</strong>: {{ kp.explanation }}</li>{% endfor %}
+    {% for kp in pack.key_points %}<li data-math><strong>{{ kp.title }}</strong>: <span class="whitespace-pre-wrap">{{ kp.explanation }}</span></li>{% endfor %}
   </ul>
   {% endif %}
   {% if pack.self_check_questions %}
@@ -95,8 +103,8 @@
   <div class="flex flex-col gap-2">
     {% for q in pack.self_check_questions %}
     <details class="collapse collapse-arrow bg-base-100">
-      <summary class="collapse-title text-sm font-medium">{{ q.question }}</summary>
-      <div class="collapse-content text-sm">{{ q.answer }}</div>
+      <summary class="collapse-title text-sm font-medium" data-math>{{ q.question }}</summary>
+      <div class="collapse-content text-sm whitespace-pre-wrap" data-math>{{ q.answer }}</div>
     </details>
     {% endfor %}
   </div>

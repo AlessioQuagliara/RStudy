@@ -19,9 +19,9 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..db import db
-from ..models import AiJob, CourseQuestion, Flashcard, Lesson, utcnow
+from ..models import AiJob, Course, CourseQuestion, Exercise, Flashcard, Lesson, Material, utcnow
 from . import prompts
-from .schemas import ExerciseSet, Quiz, ReelSet, StudyPack
+from .schemas import ExerciseGuide, ExerciseSet, ExtractedExerciseSet, Quiz, ReelSet, StudyPack
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +40,12 @@ KINDS: dict[str, tuple[str, type[BaseModel], callable]] = {
     "exercise_set": (prompts.EXERCISE_SET_SYSTEM, ExerciseSet, prompts.exercise_set_user),
     "reels": (prompts.REELS_SYSTEM, ReelSet, prompts.reels_user),
 }
+# Job del solver: il target è un materiale o un esercizio, non una lezione. Tenuti fuori da KINDS perché
+# courses.lesson valida "kind in ai.KINDS" e il backup usa KINDS per i job di lezione.
+SOLVER_KINDS: dict[str, tuple[str, type[BaseModel]]] = {
+    "exercise_extract": (prompts.EXERCISE_EXTRACT_SYSTEM, ExtractedExerciseSet),
+    "exercise_guide": (prompts.EXERCISE_GUIDE_SYSTEM, ExerciseGuide),
+}
 
 
 class AiError(Exception):
@@ -48,13 +54,31 @@ class AiError(Exception):
 
 # Versione dello schema nell'hash, come il desktop: un risultato di una versione precedente non viene riusato
 # (esercizi senza percorso di studio, test con domande aperte, studi AI senza diagramma).
-SCHEMA_VERSIONS = {"study_pack": 2, "exercise_set": 3, "reels": 1}
+SCHEMA_VERSIONS = {
+    "study_pack": 3,  # v3: LaTeX (KaTeX) nei campi generati
+    "exercise_set": 4,  # v4: LaTeX in percorsi e quiz
+    "reels": 1,
+    "exercise_extract": 1,
+    "exercise_guide": 1,
+}
+
+
+def _text_hash(kind: str, text: str) -> str:
+    # Spazi normalizzati: riformattare il testo non invalida la cache.
+    version = f"v{SCHEMA_VERSIONS[kind]}\n" if kind in SCHEMA_VERSIONS else ""
+    return hashlib.sha256((version + " ".join(text.split())).encode()).hexdigest()
 
 
 def source_hash(lesson: Lesson, kind: str = "study_pack") -> str:
-    # Spazi normalizzati: riformattare gli appunti non invalida la cache.
-    version = f"v{SCHEMA_VERSIONS[kind]}\n" if kind in SCHEMA_VERSIONS else ""
-    return hashlib.sha256((version + " ".join(lesson.notes.split())).encode()).hexdigest()
+    return _text_hash(kind, lesson.notes)
+
+
+def material_source_hash(material: Material) -> str:
+    return _text_hash("exercise_extract", material.extracted_text or "")
+
+
+def exercise_source_hash(exercise: Exercise) -> str:
+    return _text_hash("exercise_guide", f"{exercise.title}\n{exercise.statement}")
 
 
 def today_start() -> datetime:
@@ -172,25 +196,50 @@ def _fake_chat(system: str, user: str) -> str:
             ]}
             for i in (1, 2)
         ]})
+    if system == prompts.EXERCISE_EXTRACT_SYSTEM:
+        return json.dumps({"exercises": [
+            {"title": "Esercizio simulato 1", "statement": "Calcola $\\lim_{x\\to 0} \\frac{\\sin x}{x}$.",
+             "topic": "Limiti", "difficulty": 2, "sourceLabel": "Esercizio 1"},
+            {"title": "Esercizio simulato 2", "statement": "Studia $f(x)=x^2$.", "topic": "Funzioni",
+             "difficulty": 3, "sourceLabel": "Esercizio 2"},
+        ]})
+    if system == prompts.EXERCISE_GUIDE_SYSTEM:
+        return json.dumps({
+            "title": "Risoluzione simulata",
+            "approach": "Strategia simulata: riconosci la forma e usa il limite notevole.",
+            "prerequisites": ["Limiti notevoli"],
+            "steps": [
+                {"id": "s1", "title": "Riconosci la forma", "goal": "Obiettivo del primo passaggio.",
+                 "hint": "SUGGERIMENTO SEGRETO", "explanation": "SPIEGAZIONE SEGRETA [Fonte 1]",
+                 "formula": "$$\\lim_{x\\to 0}\\frac{\\sin x}{x}=1$$", "result": "RISULTATO SEGRETO 1",
+                 "commonMistake": "ERRORE SEGRETO"},
+                {"id": "s2", "title": "Concludi", "goal": "Obiettivo del secondo passaggio.",
+                 "hint": "Secondo suggerimento.", "explanation": "Seconda spiegazione.", "formula": "",
+                 "result": "RISULTATO 2", "commonMistake": None},
+            ],
+            "answer": "RISPOSTA FINALE SEGRETA",
+            "missingContext": [],
+        })
     if system == prompts.STUDY_PACK_SYSTEM:
         return json.dumps(
             {
-                "summary_markdown": "[Simulato] Riassunto generato senza un modello AI reale.",
-                "key_points": [{"title": "Punto chiave", "explanation": "Spiegazione simulata."}],
+                "summary_markdown": "[Simulato] Riassunto generato senza un modello AI reale. $x^2$",
+                "key_points": [{"title": "Punto chiave", "explanation": "Spiegazione simulata. $x^2$"}],
                 "study_outline": [{"topic": "Argomento", "subtopics": ["Sotto-argomento"]}],
                 "mermaid_diagram": "flowchart TB\n  A(Argomento simulato) --> B(Concetto collegato)",
                 "flashcards": [
-                    {"front": f"Domanda simulata {i}", "back": f"Risposta simulata {i}", "tags": ["simulato"], "difficulty": "medium"}
+                    {"front": f"Domanda simulata {i}: $x^2$", "back": f"Risposta simulata {i}. $x^2$",
+                     "tags": ["simulato"], "difficulty": "medium"}
                     for i in (1, 2, 3)
                 ],
-                "self_check_questions": [{"question": "Domanda di autoverifica?", "answer": "Risposta."}],
+                "self_check_questions": [{"question": "Domanda di autoverifica?", "answer": "Risposta. $x^2$"}],
             }
         )
     if system == prompts.QUIZ_SYSTEM:
         return json.dumps({"questions": [
             {"type": "multiple_choice", "id": f"es-{i}", "stage": "concetto", "topicIndex": min(i - 1, 1), "question": f"Domanda simulata {i}?",
              "options": ["Giusta", "Sbagliata A", "Sbagliata B", "Sbagliata C"], "correctAnswer": "Giusta",
-             "explanation": "La risposta giusta è sempre la prima nel provider simulato.", "difficulty": i}
+             "explanation": "La risposta giusta è sempre la prima nel provider simulato. $x^2$", "difficulty": i}
             for i in (1, 2, 3)
         ]})
     return json.dumps(
@@ -198,8 +247,9 @@ def _fake_chat(system: str, user: str) -> str:
             "title": "[Simulato] Percorso di prova",
             "missingInfo": [],
             "topics": [
-                {"title": f"Argomento simulato {i + 1}", "explanation": "Spiegazione simulata.", "keyRule": "Regola simulata.",
-                 "example": {"problem": "Esempio simulato.", "steps": ["Primo passaggio.", "Risultato."]}}
+                {"title": f"Argomento simulato {i + 1}", "explanation": "Spiegazione simulata. $x^2$",
+                 "keyRule": "Regola simulata. $x^2$",
+                 "example": {"problem": "Esempio simulato. $x^2$", "steps": ["Primo passaggio. $2x$", "Risultato."]}}
                 for i in (0, 1)
             ],
         }
@@ -232,6 +282,11 @@ def parse_model_json(raw: str, schema: type[BaseModel]) -> BaseModel:
 
 
 def generate(kind: str, user: str, usage: dict | None = None) -> BaseModel:
+    if kind in SOLVER_KINDS:
+        system, schema = SOLVER_KINDS[kind]
+        return _generate(system, schema, user, usage)
+    if kind not in KINDS:
+        raise AiError("Tipo di generazione sconosciuto.")
     system, schema, _ = KINDS[kind]
     result = _generate(system, schema, user, usage)
     if kind == "exercise_set":
@@ -262,32 +317,59 @@ async def latest_jobs(lesson: Lesson) -> dict[str, AiJob]:
     return {job.kind: job for job in jobs}
 
 
-async def enqueue(user, lesson: Lesson, kind: str) -> AiJob:
-    """Accoda una generazione, o restituisce quella attiva / quella già pronta per gli stessi appunti."""
-    if not lesson.notes.strip():
-        raise AiError("Aggiungi prima degli appunti alla lezione: servono per generare.")
+async def _enqueue(user, kind: str, digest: str, target: dict, force: bool = False) -> AiJob:
+    """Coda comune a lezioni, materiali ed esercizi: un solo target per job (vedi CHECK su ai_jobs)."""
     if current_app.config["AI_PROVIDER"] not in ("openai", "fake"):
         raise AiError("Il servizio AI non è configurato.")
-    digest = source_hash(lesson, kind)
+    filters = [AiJob.kind == kind, *(getattr(AiJob, name) == value for name, value in target.items())]
+    # Un doppio clic non crea due generazioni: prima il job attivo, poi il risultato già pronto per lo stesso testo.
     existing = await db().scalar(
-        select(AiJob)
-        .where(AiJob.lesson_id == lesson.id, AiJob.kind == kind)
-        .where((AiJob.status.in_(("queued", "running"))) | ((AiJob.status == "ready") & (AiJob.source_hash == digest)))
-        .order_by(AiJob.created_at.desc())
-        .limit(1)
+        select(AiJob).where(*filters, AiJob.status.in_(("queued", "running"))).order_by(AiJob.created_at.desc()).limit(1)
     )
     if existing:
         return existing
+    if not force:
+        existing = await db().scalar(
+            select(AiJob)
+            .where(*filters, AiJob.status == "ready", AiJob.source_hash == digest)
+            .order_by(AiJob.created_at.desc())
+            .limit(1)
+        )
+        if existing:
+            return existing
     await check_quota(user)
-    job = AiJob(user_id=user.id, lesson_id=lesson.id, kind=kind, status="queued", source_hash=digest)
+    job = AiJob(user_id=user.id, kind=kind, status="queued", source_hash=digest, **target)
     db().add(job)
     try:
         await db().commit()
     except IntegrityError:
         # Due richieste contemporanee: l'indice unico parziale ne lascia passare una sola.
         await db().rollback()
-        return await db().scalar(select(AiJob).where(AiJob.lesson_id == lesson.id, AiJob.kind == kind, AiJob.status.in_(("queued", "running"))))
+        return await db().scalar(
+            select(AiJob).where(*filters, AiJob.status.in_(("queued", "running"))).order_by(AiJob.created_at.desc()).limit(1)
+        )
     return job
+
+
+async def enqueue(user, lesson: Lesson, kind: str) -> AiJob:
+    """Accoda una generazione, o restituisce quella attiva / quella già pronta per gli stessi appunti."""
+    if kind not in KINDS:
+        raise AiError("Tipo di generazione sconosciuto.")
+    if not lesson.notes.strip():
+        raise AiError("Aggiungi prima degli appunti alla lezione: servono per generare.")
+    return await _enqueue(user, kind, source_hash(lesson, kind), {"lesson_id": lesson.id})
+
+
+async def enqueue_material(user, material: Material) -> AiJob:
+    """Estrae gli esercizi da un file del corso (una generazione per file, riusata finché il testo è lo stesso)."""
+    if not (material.extracted_text or "").strip():
+        raise AiError("Questo file non ha testo estraibile: aggiungi l'esercizio a mano.")
+    return await _enqueue(user, "exercise_extract", material_source_hash(material), {"material_id": material.id})
+
+
+async def enqueue_exercise(user, exercise: Exercise, force: bool = False) -> AiJob:
+    """Prepara la risoluzione guidata di un esercizio. `force` rigenera ignorando la guida già pronta."""
+    return await _enqueue(user, "exercise_guide", exercise_source_hash(exercise), {"exercise_id": exercise.id}, force)
 
 
 async def _claim() -> AiJob | None:
@@ -300,8 +382,13 @@ async def _claim() -> AiJob | None:
     return job
 
 
-async def _store_result(job: AiJob, course_id, lesson_id, result: BaseModel) -> None:
-    job.result = result.model_dump()
+async def _store_result(
+    job: AiJob, result: BaseModel, *, course_id, lesson_id=None, material_id=None, citations_data=None
+) -> None:
+    data = result.model_dump()
+    if job.kind == "exercise_guide":
+        data["citations"] = citations_data or []
+    job.result = data
     if job.kind == "study_pack":
         # Le flashcard AI mai ripassate della lezione vengono sostituite, quelle già studiate restano.
         await db().execute(
@@ -312,6 +399,25 @@ async def _store_result(job: AiJob, course_id, lesson_id, result: BaseModel) -> 
                       tags=f.tags, difficulty=f.difficulty, source="ai")
             for f in result.flashcards
         )
+    elif job.kind == "exercise_extract":
+        material = await db().get(Material, material_id)
+        if material is None:
+            raise AiError("Il materiale è stato eliminato.")
+        exercises = [
+            Exercise(
+                course_id=material.course_id, material_id=material_id, lesson_id=material.lesson_id,
+                title=item.title[:200], statement=item.statement, topic=(item.topic or "")[:120] or None,
+                difficulty=item.difficulty, source_label=(item.sourceLabel or material.title)[:300], position=position,
+            )
+            for position, item in enumerate(result.exercises)
+        ]
+        if exercises:
+            # Una nuova estrazione (es. dopo un cambio di schema) sostituisce gli esercizi dello stesso file.
+            # Se il modello non ne trova, quelli esistenti restano: meglio non perdere lavoro dell'utente.
+            await db().execute(delete(Exercise).where(Exercise.material_id == material_id))
+            db().add_all(exercises)
+        # Gli esercizi sono righe vere: nel job basta il conteggio, non serve duplicare i testi nel JSON.
+        job.result = {"extracted": len(exercises)}
 
 
 async def process_next() -> bool:
@@ -319,27 +425,79 @@ async def process_next() -> bool:
     job = await _claim()
     if job is None:
         return False
-    usage: dict = {}
-    lesson = await db().get(Lesson, job.lesson_id)
+    job_id, usage = job.id, {}
+    course_id = lesson_id = material_id = exercise_id = None
+    citations_data = None
     try:
-        if lesson is None:
-            raise AiError("La lezione è stata eliminata.")
-        course_id, lesson_id = lesson.course_id, lesson.id
-        user_prompt = KINDS[job.kind][2](lesson.course, lesson)
+        if job.kind in KINDS:
+            lesson = await db().get(Lesson, job.lesson_id)
+            if lesson is None:
+                raise AiError("La lezione è stata eliminata.")
+            course_id, lesson_id = lesson.course_id, lesson.id
+            user_prompt = KINDS[job.kind][2](lesson.course, lesson)
+        elif job.kind == "exercise_extract":
+            material = await db().get(Material, job.material_id)
+            course = await db().get(Course, material.course_id) if material else None
+            if material is None or course is None:
+                raise AiError("Il materiale è stato eliminato.")
+            course_id, material_id = material.course_id, material.id
+            user_prompt = prompts.exercise_extract_user(course, material)
+        elif job.kind == "exercise_guide":
+            exercise = await db().get(Exercise, job.exercise_id)
+            course = await db().get(Course, exercise.course_id) if exercise else None
+            if exercise is None or course is None:
+                raise AiError("L'esercizio è stato eliminato.")
+            course_id, exercise_id = exercise.course_id, exercise.id
+            # Import locale: rag importa ai a livello di modulo (ciclo evitato qui).
+            from .. import rag
+
+            query = rag.sanitize_query(f"{exercise.topic or ''} {exercise.title} {exercise.statement}")
+            chunks = await rag.search(
+                course_id, query, prefer_lesson_id=exercise.lesson_id, exclude_material_id=exercise.material_id
+            )
+            if not chunks:
+                fallback = rag.sanitize_query(f"{exercise.topic or ''} {exercise.title}")
+                chunks = await rag.search(
+                    course_id, fallback, prefer_lesson_id=exercise.lesson_id, exclude_material_id=exercise.material_id
+                )
+            citations_data = rag.citations(chunks)
+            user_prompt = prompts.exercise_guide_user(course, exercise, rag.context_block(chunks))
+        else:
+            raise AiError("Tipo di generazione sconosciuto.")
         # Chiude la transazione: la chiamata al provider può durare minuti e non deve tenere lock o connessioni.
         await db().commit()
         # Chiamata HTTP bloccante (urllib): in un thread, il contesto dell'app viene copiato.
         result = await asyncio.to_thread(generate, job.kind, user_prompt, usage)
-        if await db().get(Lesson, lesson_id, populate_existing=True) is None:
-            return True  # lezione eliminata nel frattempo: anche il job è stato cancellato a cascata
-        await _store_result(job, course_id, lesson_id, result)
+        # Il target può essere stato cancellato durante la chiamata: la cascata ha già eliminato il job.
+        if job.kind in KINDS:
+            alive = await db().scalar(select(Lesson.id).where(Lesson.id == lesson_id))
+        elif job.kind == "exercise_extract":
+            alive = await db().scalar(select(Material.id).where(Material.id == material_id))
+        else:
+            alive = await db().scalar(select(Exercise.id).where(Exercise.id == exercise_id))
+        if alive is None:
+            return True
+        await _store_result(
+            job, result, course_id=course_id, lesson_id=lesson_id, material_id=material_id,
+            citations_data=citations_data,
+        )
         job.status, job.model = "ready", provider_label()
     except AiError as e:
         await db().rollback()
+        job = await db().get(AiJob, job_id)
+        if job is None:
+            return True
         job.status, job.error = "failed", str(e)
-    except Exception:
-        log.exception("job AI %s fallito", job.id)
+    except IntegrityError:
+        # Target cancellato nella finestra di gara: anche il job è stato eliminato a cascata.
         await db().rollback()
+        return True
+    except Exception:
+        await db().rollback()
+        job = await db().get(AiJob, job_id)
+        if job is None:
+            return True
+        log.exception("job AI %s fallito", job_id)
         job.status, job.error = "failed", "Si è verificato un errore imprevisto."
     # Anche le generazioni fallite hanno un costo: i token si salvano comunque.
     job.usage = usage or None

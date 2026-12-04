@@ -1,0 +1,5 @@
+{# Asset KaTeX self-hosted (niente CDN, compatibili con la CSP): CSS, motore, auto-render e editor. #}
+<link rel="stylesheet" href="{{ url_for('static', filename='dist/katex/katex.min.css') }}" />
+<script src="{{ url_for('static', filename='dist/katex/katex.min.js') }}" defer></script>
+<script src="{{ url_for('static', filename='dist/katex/auto-render.min.js') }}" defer></script>
+<script src="{{ url_for('static', filename='math.js') }}" defer></script>

@@ -10,7 +10,7 @@ from ..ai import ROME
 from ..courses import FormError, _choice, _text, get_course
 from ..db import db
 from ..models import Course, Flashcard, utcnow
-from ..web import login_required, paginate
+from ..web import MATH_CSP, login_required, paginate
 
 bp = Blueprint("flashcards", __name__, url_prefix="/flashcards")
 
@@ -22,6 +22,13 @@ SRS_INTERVAL_DAYS = {"easy": 7, "medium": 3, "hard": 1}
 @bp.app_context_processor
 async def _labels():
     return {"difficulties": DIFFICULTIES}
+
+
+@bp.after_request
+async def _math_csp(response):
+    # Fronti e retro possono contenere LaTeX generato da Studio AI; KaTeX ha bisogno degli attributi style.
+    response.headers["Content-Security-Policy"] = MATH_CSP
+    return response
 
 
 def _owned():

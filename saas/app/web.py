@@ -18,6 +18,13 @@ from .models import User
 
 PER_PAGE = 30
 
+# KaTeX scrive attributi style (strut, allineamenti): le pagine che rendono matematica devono permetterli.
+# Gli script restano limitati a 'self', come nella politica predefinita di app/__init__.py.
+MATH_CSP = (
+    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+    "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+)
+
 
 # ---------- utente ----------
 

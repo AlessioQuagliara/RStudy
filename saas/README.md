@@ -14,8 +14,9 @@ Disponibile:
 - piani: 15 giorni di prova completa senza carta dalla registrazione, poi piano gratis (tutta l'app, 5 richieste AI
   al mese, `ai.FREE_MONTHLY_LIMIT`) o abbonamento Paddle a 4,99 €/mese o 39,90 €/anno (`AI_DAILY_LIMIT` al giorno);
   stato dell'abbonamento aggiornato solo dai webhook firmati;
-- impostazioni: profilo (università, facoltà), utilizzo AI, tema, backup JSON nel formato del desktop
-  (import con upsert per id limitato ai dati dell'account; export disponibile anche a prova scaduta);
+- impostazioni: profilo (università, facoltà), utilizzo AI, tema, backup JSON nel formato del desktop, con sezioni
+  aggiuntive per esercizi guidati e progressi (import con upsert per id limitato ai dati dell'account; export
+  disponibile anche a prova scaduta);
 - account (registrazione con università e facoltà, accesso, rate limit, CSRF, CSP senza script inline);
 - corsi con filtri e ricerca, lezioni con appunti, dashboard con le metriche del desktop;
 - corsi gratuiti della piattaforma (`/free-courses`, `app/free_courses/data/*.json` copiati da studio-programmazione):
@@ -30,6 +31,13 @@ Disponibile:
   stessi appunti = risultato riusato senza nuova chiamata; limite giornaliero per utente (`AI_DAILY_LIMIT`);
 - materiali del corso: upload di PDF, DOCX, TXT e Markdown (al massimo 20 MB per invio) con estrazione del testo;
   come nel backup del desktop si conserva il testo estratto, non il file (`app/materials.py`);
+- esercizi guidati (scheda **Esercizi** del corso, `app/solver`): l'AI estrae gli esercizi dai materiali di tipo
+  Esercizio (o da altri file con testo) e prepara una risoluzione a passaggi con obiettivo, suggerimento, spiegazione
+  basata su appunti e materiali del corso (ricerca full-text e fonti citate), formula, risultato atteso ed errore
+  comune. Lo studente svolge i passaggi in un editor LaTeX con anteprima KaTeX, salva le bozze, sblocca aiuto e
+  passaggio svolto, confronta e segna i passaggi fatti; alla fine vede la soluzione e può rifare l'esercizio.
+  Gli esercizi si possono anche incollare a mano (fallback per i PDF scansionati); estrazione e guida usano la coda
+  AI e il limite giornaliero; progressi e guide sono nel backup (`webExercises`/`webExerciseJobs`);
 - "Chiedi al corso": domande sul testo di materiali e appunti, con le fonti citate sotto ogni risposta e la cronologia
   salvata; i passaggi sono cercati con la ricerca full-text di Postgres in italiano (`app/rag.py`);
   domande e generazioni condividono il limite giornaliero;
@@ -42,8 +50,10 @@ Disponibile:
 Limiti provvisori, da superare in seguito:
 - colori predefiniti di daisyUI invece del tema del desktop, in attesa di una verifica di licenza;
 - appunti in un'area di testo semplice con salvataggio esplicito, invece dell'editor TipTap con autosave;
-- testo generato mostrato senza Markdown né LaTeX (il modello scrive le formule come testo);
-- niente esercizi di codice; il test del percorso è un unico form invece del quiz a passi;
+- il Markdown non è reso; il LaTeX è reso con KaTeX in Studio AI, percorso e quiz, flashcard ed esercizi guidati
+  (Chiedi al corso e Reel restano testo semplice); i risultati generati prima del cambio di schema restano testo
+  semplice finché non vengono rigenerati;
+- niente esercizi di codice;
 - provider AI `fake` (simulato, indicato come tale nell'interfaccia) di default in sviluppo.
 
 Funzioni del desktop non ancora portate: riassunto del corso, presentazioni, sessione studio in PDF, dettatura.
@@ -51,8 +61,10 @@ Funzioni del desktop non ancora portate: riassunto del corso, presentazioni, ses
 ## Come è fatto
 
 Un'app Quart (`app/__init__.py::create_app`) con un blueprint per area: `auth`, `main` (landing e dashboard),
-`courses` (corsi, lezioni, esercizi), `flashcards`, `billing` (Paddle), `settings` (profilo e backup).
-Template Jinja in `app/templates`, CSS, icone e Mermaid copiati/compilati da `npm run build` in `app/static/dist`.
+`courses` (corsi, lezioni, esercizi del percorso), `solver` (esercizi guidati), `flashcards`, `billing` (Paddle),
+`settings` (profilo e backup).
+Template Jinja in `app/templates`, CSS, icone, Mermaid e KaTeX copiati/compilati da `npm run build` in
+`app/static/dist`.
 La CSP vieta script e stili inline; solo la scheda Schemi permette gli stili inline, che Mermaid scrive negli SVG.
 
 - `app/db.py`: SQLAlchemy async su psycopg. `db()` restituisce la sessione della richiesta, chiusa a fine richiesta.
